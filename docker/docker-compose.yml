@@ -1,0 +1,179 @@
+networks:
+  logistics-net:
+    driver: bridge
+
+volumes:
+  namenode-data:
+  datanode-data:
+
+services:
+  # ──────────────────────────────────────────────
+  #  HDFS
+  # ──────────────────────────────────────────────
+  namenode:
+    image: apache/hadoop:3
+    hostname: namenode
+    container_name: namenode
+    user: root
+    command: bash -c "if [ ! -f /hadoop-data/namenode/.formatted ]; then hdfs namenode -format -force && touch /hadoop-data/namenode/.formatted; fi && hdfs namenode"
+    ports:
+      - "9870:9870"   # NameNode Web UI
+      - "8020:8020"   # HDFS IPC
+    environment:
+      HADOOP_HOME: /opt/hadoop
+    env_file:
+      - ./hadoop/hadoop.env
+    volumes:
+      - namenode-data:/hadoop-data/namenode
+      - ./hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml
+      - ./hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml
+      - ./hadoop/mapred-site.xml:/opt/hadoop/etc/hadoop/mapred-site.xml
+      - ./hadoop/yarn-site.xml:/opt/hadoop/etc/hadoop/yarn-site.xml
+      - ../backend/mapreduce:/mapreduce
+      - ../backend/spark_jobs:/spark_jobs
+    networks:
+      - logistics-net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9870/ || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+
+  datanode:
+    image: apache/hadoop:3
+    hostname: datanode
+    container_name: datanode
+    user: root
+    command: hdfs datanode
+    ports:
+      - "9864:9864"   # DataNode Web UI
+    environment:
+      HADOOP_HOME: /opt/hadoop
+    env_file:
+      - ./hadoop/hadoop.env
+    volumes:
+      - datanode-data:/hadoop-data/datanode
+      - ./hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml
+      - ./hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml
+    networks:
+      - logistics-net
+    depends_on:
+      namenode:
+        condition: service_healthy
+
+  # ──────────────────────────────────────────────
+  #  YARN
+  # ──────────────────────────────────────────────
+  resourcemanager:
+    image: apache/hadoop:3
+    hostname: resourcemanager
+    container_name: resourcemanager
+    user: root
+    command: yarn resourcemanager
+    ports:
+      - "8088:8088"   # ResourceManager Web UI
+    environment:
+      HADOOP_HOME: /opt/hadoop
+    env_file:
+      - ./hadoop/hadoop.env
+    volumes:
+      - ./hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml
+      - ./hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml
+      - ./hadoop/mapred-site.xml:/opt/hadoop/etc/hadoop/mapred-site.xml
+      - ./hadoop/yarn-site.xml:/opt/hadoop/etc/hadoop/yarn-site.xml
+    networks:
+      - logistics-net
+    depends_on:
+      namenode:
+        condition: service_healthy
+
+  nodemanager:
+    image: apache/hadoop:3
+    hostname: nodemanager
+    container_name: nodemanager
+    user: root
+    command: yarn nodemanager
+    ports:
+      - "8042:8042"   # NodeManager Web UI
+    environment:
+      HADOOP_HOME: /opt/hadoop
+    env_file:
+      - ./hadoop/hadoop.env
+    volumes:
+      - ./hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml
+      - ./hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml
+      - ./hadoop/mapred-site.xml:/opt/hadoop/etc/hadoop/mapred-site.xml
+      - ./hadoop/yarn-site.xml:/opt/hadoop/etc/hadoop/yarn-site.xml
+      - ../backend/mapreduce:/mapreduce
+    networks:
+      - logistics-net
+    depends_on:
+      - resourcemanager
+
+  # ──────────────────────────────────────────────
+  #  MapReduce History Server
+  # ──────────────────────────────────────────────
+  historyserver:
+    image: apache/hadoop:3
+    hostname: historyserver
+    container_name: historyserver
+    user: root
+    command: mapred historyserver
+    ports:
+      - "19888:19888"  # History Server Web UI
+    environment:
+      HADOOP_HOME: /opt/hadoop
+    env_file:
+      - ./hadoop/hadoop.env
+    volumes:
+      - ./hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml
+      - ./hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml
+      - ./hadoop/mapred-site.xml:/opt/hadoop/etc/hadoop/mapred-site.xml
+      - ./hadoop/yarn-site.xml:/opt/hadoop/etc/hadoop/yarn-site.xml
+    networks:
+      - logistics-net
+    depends_on:
+      namenode:
+        condition: service_healthy
+
+  # ──────────────────────────────────────────────
+  #  Spark (apache/spark official image)
+  # ──────────────────────────────────────────────
+  spark-master:
+    image: apache/spark:3.5.8-python3
+    hostname: spark-master
+    container_name: spark-master
+    command: bash -c "/opt/spark/bin/spark-class org.apache.spark.deploy.master.Master --host spark-master --port 7077 --webui-port 8080"
+    entrypoint: []
+    user: root
+    ports:
+      - "8080:8080"   # Spark Master Web UI
+      - "7077:7077"   # Spark cluster port
+    environment:
+      SPARK_HOME: /opt/spark
+      SPARK_CONF_DIR: /opt/spark/conf
+    volumes:
+      - ./spark/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf
+      - ../backend/spark_jobs:/spark_jobs
+      - ../backend/mapreduce:/mapreduce
+    networks:
+      - logistics-net
+
+  spark-worker:
+    image: apache/spark:3.5.8-python3
+    hostname: spark-worker
+    container_name: spark-worker
+    command: bash -c "/opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077 --webui-port 8081 --cores 2 --memory 1g"
+    entrypoint: []
+    user: root
+    ports:
+      - "8081:8081"   # Spark Worker Web UI
+    environment:
+      SPARK_HOME: /opt/spark
+      SPARK_CONF_DIR: /opt/spark/conf
+    volumes:
+      - ./spark/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf
+    networks:
+      - logistics-net
+    depends_on:
+      - spark-master
